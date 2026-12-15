@@ -54,6 +54,7 @@ Yuki M. Asano<sup>1</sup>
 
 ## 📰 Updates
 
+- The code for fast legend ensembling will be released shortly.
 - We have added a [Hugging Face demo](https://huggingface.co/spaces/arpitjadon/Open-Vision-Banana) that runs the 9B non-zero-shot checkpoint on ZeroGPU.
 - Data pipelines, training and evaluation code, and model weights are all released.
 
