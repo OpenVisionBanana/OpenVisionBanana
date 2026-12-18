@@ -19,7 +19,7 @@
 <a href="TRAIN.md">Training</a> &nbsp;·&nbsp;
 <a href="EVALUATION.md">Evaluation</a>
 </p>
- 
+
 <p align="center">
 Arpit Jadon<sup>1,2*</sup> &emsp;
 Valentinos Pariza<sup>1*</sup> &emsp;
@@ -54,7 +54,7 @@ Yuki M. Asano<sup>1</sup>
 
 ## 📰 Updates
 
-- The code for fast legend ensembling will be released shortly.
+- The code for fast legend ensembling is released, see [EVALUATION.md](EVALUATION.md#fast-legend-ensembling).
 - We have added a [Hugging Face demo](https://huggingface.co/spaces/arpitjadon/Open-Vision-Banana) that runs the 9B non-zero-shot checkpoint on ZeroGPU.
 - Data pipelines, training and evaluation code, and model weights are all released.
 

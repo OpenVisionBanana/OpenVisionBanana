@@ -76,6 +76,7 @@ import torch
 # Shared semseg vocabulary (palette, fixed prompt, decoder) -- single source of
 # truth with dataset prep, so eval can't drift from training.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from common import efficient_sampling  # noqa: E402
 from common.semseg import diversify  # noqa: E402
 
 # Cityscapes vocabulary comes from the shared module.
@@ -1681,6 +1682,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", default="black-forest-labs/FLUX.2-klein-base-9B")
     parser.add_argument("--model_family", choices=("klein", "dev"), default="klein")
     parser.add_argument("--model_offload", action="store_true")
+    efficient_sampling.add_arguments(parser)
     parser.add_argument(
         "--offload_mode",
         choices=("none", "model", "group", "sequential"),
@@ -1995,6 +1997,7 @@ def main():
     )
 
     samples = shard_samples(all_samples, shard)
+    sampling = efficient_sampling.config_from_args(args)
 
     resume_source_dir: Optional[Path] = None
     resume_source_repeats = 0
@@ -2025,6 +2028,15 @@ def main():
             expected_resume_config,
             len(all_samples),
         )
+        # A missing key means the standard sampler.
+        source_sampling = json.loads(
+            (resume_source_dir / "eval_config.json").read_text(encoding="utf-8")
+        ).get("efficient_sampling")
+        if source_sampling != sampling.provenance():
+            raise ValueError(
+                f"Incremental source efficient_sampling={source_sampling!r}, "
+                f"expected {sampling.provenance()!r}."
+            )
 
     if args.dry_run:
         print(f"Dataset: {args.dataset}")
@@ -2086,6 +2098,7 @@ def main():
         offload_mode=args.offload_mode,
         torch_dtype=torch.bfloat16,
     )
+    sampler = efficient_sampling.install(pipe, sampling)
 
     # COCO datasets decode GT through a category->super-category map loaded once.
     coco_category_map = (
@@ -2487,6 +2500,7 @@ def main():
             str(resume_source_dir) if resume_source_dir is not None else None
         ),
         "resume_from_repeats": resume_source_repeats,
+        "efficient_sampling": sampling.provenance(),
     }
     with open(shard_metric_path, "w") as f:
         json.dump(
@@ -2503,6 +2517,8 @@ def main():
                 "resumed_samples": resumed,
                 "reused_repeat_predictions": len(samples) * resume_source_repeats,
                 **run_shard_metadata,
+                # Per-shard forward counts and timings; not compared across shards.
+                "efficient_sampling_report": sampler.report() if sampler is not None else None,
                 "repeat_accumulators": [
                     repeat_accumulator.to_dict()
                     for repeat_accumulator in repeat_accumulators
@@ -2546,10 +2562,13 @@ def main():
         SegmentationAccumulator(num_classes=num_classes, ignore_index=255)
         for _ in range(max(0, repeats - 1))
     ]
+    sampling_reports = []
     for rank in range(shard.world_size):
         metric_path = shard_metric_dir / f"rank_{rank:05d}_of_{shard.world_size:05d}.json"
         with open(metric_path) as f:
             shard_payload = json.load(f)
+        if shard_payload.get("efficient_sampling_report") is not None:
+            sampling_reports.append(shard_payload["efficient_sampling_report"])
         for key, expected in run_shard_metadata.items():
             if shard_payload.get(key) != expected:
                 raise ValueError(
@@ -2682,6 +2701,8 @@ def main():
             str(resume_source_dir) if resume_source_dir is not None else None
         ),
         "resume_from_repeats": resume_source_repeats,
+        "efficient_sampling": sampling.provenance(),
+        "efficient_sampling_report": efficient_sampling.merge_reports(sampling_reports),
         "reused_repeat_predictions": (
             merged_accumulator.num_samples * resume_source_repeats
         ),

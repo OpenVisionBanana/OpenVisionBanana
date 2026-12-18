@@ -69,7 +69,7 @@ Restricted-source access and destination layouts are in
 
 ## Reproducibility rules
 
-- Prompts and target encodings form one contract. A checkpoint trained for inverse-gray depth must be evaluated with the same representation unless decoder mismatch is an explicit diagnostic.
+- Prompts and target encodings belong together. A checkpoint trained for inverse-gray depth must be evaluated with the same representation unless decoder mismatch is an explicit diagnostic.
 - Depth is projective camera-z, never an undeclared mixture of Euclidean range and z-depth.
 - Normals use the declared camera convention and `vision_banana_x_left_red` RGB encoding.
 - Invalid geometry pixels are excluded from evaluation and masked training. Unmasked training intentionally includes their target fill; source validity is still required for geometry-aware preprocessing. Loss masks are resized to the latent grid and are not model inputs.

@@ -117,6 +117,9 @@ def raw_protocol(args, shard, samples, positive, *, schema_version=3, image_root
         settings["repeat_index_offset"] = getattr(args, "repeat_index_offset", 0)
     if schema_version >= 3:
         settings["consensus_mode"] = args.consensus_mode
+    # The key is written only when the sampler options are used.
+    if getattr(args, "efficient_sampling", None) is not None:
+        settings["efficient_sampling"] = args.efficient_sampling
     refinement = postprocess_protocol(args)
     if refinement:
         settings["postprocessing"] = refinement

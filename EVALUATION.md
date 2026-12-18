@@ -10,7 +10,7 @@
 | ↳ [SA-Co/Gold decoding](#sa-cogold-decoding) | Instance decoding and scoring controls |
 | ↳ [ReasonSeg rewrites](#reasonseg-query-rewrites) | Query preprocessing |
 | ↳ [Data layout](#data-layout) | Accepted benchmark directories |
-| [Geometry contracts](#geometry-contracts) | Depth alignment and normal conventions |
+| [Geometry conventions](#geometry-conventions) | Depth alignment and normal conventions |
 | ↳ [Author benchmarks](#marigold-v2-depth-and-corrected-normal-targets) | Setup, evaluation commands and startup checks |
 | [Other task metrics](#other-tasks) | Segmentation metric definitions |
 | [Editing and generation](#image-editing-and-generation) | Evaluation data, judges and result files |
@@ -41,7 +41,7 @@ Task-specific options:
 
 Use each script's `--help` for exact options. Low-level evaluators under `evaluation/` remain directly callable.
 
-Depth and normal frontends use the training example's detailed inverse-gray and concise canonical-normal prompts by default. Use `--prompt` to override either contract for a matched experiment.
+Depth and normal frontends use the training example's detailed inverse-gray and concise canonical-normal prompts by default. Use `--prompt` to override either prompt for a matched experiment.
 
 ## Task commands
 
@@ -173,6 +173,34 @@ shards are kept as a logical layout and queued over the available GPUs. SA-Co/Go
 batches the queries of each shard, so its scores move slightly with the total
 shard count; the paper used 16 shards (4 nodes × 4 GPUs).
 
+### Fast legend ensembling
+
+The options below lower the cost of legend ensembling at inference time, without
+retraining and without an external model (Table 7 of the paper).
+
+| Option | Effect |
+|---|---|
+| `--steps 4` | 4 inference steps instead of 28 |
+| `--guidance-steps 0,1` | classifier-free guidance in the first step only |
+| `--input-token-cache image` | the attention keys and values of the input-image tokens are computed in the first pass of an image and reused in all later passes. It needs about 10 GB of additional GPU memory for the 9B model at the Cityscapes resolution |
+| `--mode class-shortlist` | COCO-Object-80 only. Three unguided 2-step passes show which classes the image contains, and all later passes use one legend with these classes |
+
+The fast setting of the paper combines them:
+
+```bash
+python scripts/evaluate_semseg.py --datasets cityscapes --repeats 20 \
+  --steps 4 --guidance-steps 0,1 --input-token-cache image ...
+python scripts/evaluate_semseg.py --mode class-shortlist --repeats 20 \
+  --steps 4 --guidance-steps 0,1 --input-token-cache image ...
+```
+
+Each run writes to its own folder, for example
+`cityscapes_x20_guide0-1_cache-image/`, with the vote over the first K passes in
+`*_results_1toK.json`. The class shortlist is built once per `--output-dir` and
+reused by later runs. `eval_config.json` records the generation time under
+`efficient_sampling_report`, and the cost in the paper is this time relative to a
+standard run with 28 guided steps on the same hardware.
+
 ### SA-Co/Gold decoding
 
 Each generated output is snapped to the 32 prompted colours plus black at generation
@@ -253,7 +281,7 @@ at the dataset directory itself or at a parent holding:
 | ImgEdit-Bench | `image_editing/imgedit_bench/Benchmark/` or `imgedit/Benchmark/` (`singleturn/`, `hard/`), judge in `ImgEdit_Judge/` next to it or `--judge-model` | huggingface.co/datasets/sysuyy/ImgEdit |
 | GenAI-Bench | `image_generation/prepared/genai-bench/prompts.jsonl` or `--prompts-jsonl` | `evaluation/image_generation/genai_bench/prepare_prompts.py` |
 
-## Geometry contracts
+## Geometry conventions
 
 Depth supports NYUv2, iBims-1, DIODE, KITTI depth selection, KITTI Eigen,
 ETH3D, nuScenes, Virtual KITTI 2 and ScanNet. The default representation is

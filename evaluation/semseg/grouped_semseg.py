@@ -61,6 +61,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))  # repo root for common.*
 import inference_partial_flux2_klein_img2img as base  # noqa: E402
 import legend_pruning  # noqa: E402
+from common import efficient_sampling  # noqa: E402
 from common.semseg import diversify  # noqa: E402
 from common.semseg.build_palette import srgb_to_lab  # noqa: E402
 
@@ -362,8 +363,10 @@ def parse_args() -> argparse.Namespace:
                         "(default). --no-farthest_colors falls back to the "
                         "training-matched random dE>=25 draw (folder tag _rndcol).")
     p.add_argument("--legend_pruning_json", type=Path, nargs="+", default=None,
-                   help="Legend pruning cache(s) from legend_pruning.py: prompt only the classes kept for "
-                        "each image; several caches are united.")
+                   help="Legend pruning cache(s) from legend_pruning.py (VLM) or self_legend_pruning.py "
+                        "(the model's own cheap passes): prompt only the classes kept for each image; "
+                        "several caches are united.")
+    efficient_sampling.add_arguments(p)
     p.add_argument("--no_panels", action="store_true",
                    help="Skip the per-image input|complete GT|raw/snapped g0..gK-1|merged panel.")
     p.add_argument("--minimal_artifacts", action="store_true",
@@ -437,10 +440,12 @@ def validate_resume_run(out_dir, args, semantic, num_samples):
         for field in ("model", "transformer_path", "lora_path"):
             if base.normalized_model_reference(data.get(field)) != base.normalized_model_reference(getattr(args, field)):
                 raise ValueError(f"Cannot resume {source}: {field} differs from requested run")
-        # Absent (every run before legend pruning) means unpruned.
-        recorded = data.get("legend_pruning", (data.get("grouped_cache_provenance") or {}).get("legend_pruning"))
-        if recorded != args.legend_pruning_provenance:
-            raise ValueError(f"Cannot resume {source}: legend pruning differs from requested run")
+        # A missing key means no legend pruning / the standard sampler.
+        recorded = data.get("grouped_cache_provenance") or {}
+        for field, requested in (("legend_pruning", args.legend_pruning_provenance),
+                                 ("efficient_sampling", args.efficient_sampling_provenance)):
+            if data.get(field, recorded.get(field)) != requested:
+                raise ValueError(f"Cannot resume {source}: {field} differs from requested run")
 
 
 def load_completed_prediction(out_dir, stem, gt, entry, semantic, args):
@@ -511,9 +516,10 @@ def grouped_cache_provenance(args, all_samples):
         "farthest_colors": args.farthest_colors,
         "batching": "same_image_repeat_major_v1",
     }
-    # Only pruned runs carry the key; unpruned provenance is unchanged.
-    if getattr(args, "legend_pruning_provenance", None) is not None:
-        payload["legend_pruning"] = args.legend_pruning_provenance
+    # The keys are written only when the options are used.
+    for field in ("legend_pruning", "efficient_sampling"):
+        if getattr(args, f"{field}_provenance", None) is not None:
+            payload[field] = getattr(args, f"{field}_provenance")
     return payload
 
 
@@ -692,6 +698,8 @@ def main():
         image_suffixes=image_suffixes, image_glob=args.image_glob, limit=args.limit,
     )
     samples = base.shard_samples(all_samples, shard)
+    sampling = efficient_sampling.config_from_args(args)
+    args.efficient_sampling_provenance = sampling.provenance()
     kept_by_stem, args.legend_pruning_provenance = None, None
     if args.legend_pruning_json:
         stems = [sample.output_stem for sample in all_samples]
@@ -873,6 +881,7 @@ def main():
             "lora_path": base.normalized_model_reference(args.lora_path),
             "minimal_artifacts": args.minimal_artifacts,
             "legend_pruning": args.legend_pruning_provenance,
+            "efficient_sampling": args.efficient_sampling_provenance,
         })
 
     # A shard with all samples cached needs no GPU model at all.
@@ -881,6 +890,7 @@ def main():
         nonlocal pipe
         if pipe is None:
             pipe = load_pipeline(args.model, args.transformer_path, shard.device, args.lora_path)
+            efficient_sampling.install(pipe, sampling)
         return pipe
 
     acc = base.SegmentationAccumulator(num_classes=num_classes, ignore_index=255)
@@ -1162,6 +1172,10 @@ def main():
         "generated_samples": len(samples) - resumed_samples,
         "grouped_cache_provenance": cache_provenance,
         "legend_pruning": args.legend_pruning_provenance,
+        "efficient_sampling_report": (
+            pipe.transformer._efficient_sampler.report()
+            if pipe is not None and getattr(pipe.transformer, "_efficient_sampler", None) is not None else None
+        ),
         "minimal_artifacts": args.minimal_artifacts,
         "minimal_final_panels": args.minimal_artifacts and not args.no_panels,
         "resume_from_out_dir": str(resume_source) if resume_source is not None else None,

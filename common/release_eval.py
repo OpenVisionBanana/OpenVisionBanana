@@ -398,6 +398,34 @@ def finish_outputs(out_dir: Path, args: argparse.Namespace, nodes: NodeGroup, ta
         archive_outputs(out_dir, keep)
 
 
+def add_sampler_arguments(parser: argparse.ArgumentParser) -> None:
+    from common import efficient_sampling
+    parser.add_argument("--guidance-steps", metavar="LO,HI", help=efficient_sampling.GUIDANCE_STEPS_HELP)
+    parser.add_argument("--input-token-cache", metavar="SPEC", help=efficient_sampling.INPUT_TOKEN_CACHE_HELP)
+
+
+def sampler_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[list[str], str]:
+    """Evaluator arguments for the sampler options and their output-folder tag.
+
+    The tag keeps runs with different samplers in different folders, so none is
+    resumed or extended with another sampler. Both are empty for the unchanged sampler.
+    """
+    from common import efficient_sampling
+    try:  # reject malformed values before any model is loaded
+        sampling = efficient_sampling.config_from_args(args)
+    except ValueError as error:
+        parser.error(str(error))
+    command, tag = [], ""
+    if sampling.guidance_steps is not None:
+        command += ["--guidance_steps", "{},{}".format(*sampling.guidance_steps)]
+        tag += "_guide{}-{}".format(*sampling.guidance_steps)
+    if sampling.cache_scope is not None:
+        spec = sampling.cache_scope + (f":{sampling.cache_stride}" if sampling.cache_stride > 1 else "")
+        command += ["--input_token_cache", spec]
+        tag += "_cache-" + spec.replace(":", "")
+    return command, tag
+
+
 def evaluator_python(relative: str) -> list[str]:
     return [sys.executable, str(Path(__file__).resolve().parents[1] / relative)]
 

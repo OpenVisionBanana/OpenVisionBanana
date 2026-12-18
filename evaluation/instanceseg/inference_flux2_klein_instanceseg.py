@@ -57,6 +57,7 @@ sys.path.insert(0, str(REPO_ROOT / "evaluation/refseg"))
 import inference_flux2_klein_refseg as refseg  # noqa: E402
 from decode import CONSENSUS_MODES, DEFAULT_CONSENSUS_MODE, consensus_instance_masks, decode_instances, masks_to_coco  # noqa: E402
 # Prompts are shared with the training-data converter so train/eval can't drift.
+from common import efficient_sampling  # noqa: E402
 from common.instanceseg.prompts import (  # noqa: E402
     BASE_TEMPLATES,
     DRAW_MODES,
@@ -402,6 +403,7 @@ def parse_args() -> argparse.Namespace:
                    help="Seed for the per-pair template sampling (default: --sample_seed).")
     p.add_argument("--steps", type=int, default=28)
     p.add_argument("--guidance_scale", type=float, default=3.5)
+    efficient_sampling.add_arguments(p)
     p.add_argument(
         "--batch_size",
         type=int,
@@ -621,6 +623,7 @@ def _merge_and_eval(out_dir, gt_folder, subsets, shard_pred_dir, all_samples, sh
         "max_instances": args.max_instances,
         "gate": args.gate, "gate_file": str(args.gate_file) if args.gate_file else None,
         "num_gated_out": total_gated, "steps": args.steps, "guidance_scale": args.guidance_scale,
+        "efficient_sampling": getattr(args, "efficient_sampling", None),
         "prompt_sampling": (
             args.prompt_template is None and args.prompt_template_index is None
         ),
@@ -732,6 +735,8 @@ def main() -> None:
 
 def _main(resources) -> None:
     args = parse_args()
+    sampling = efficient_sampling.config_from_args(args)
+    args.efficient_sampling = sampling.provenance()  # None for the unchanged sampler
     validate_postprocess_arguments(args)
     if args.postprocess_only:
         if args.raw_rgb_root is None:
@@ -952,6 +957,7 @@ def _main(resources) -> None:
         load_lora_into_pipeline(pipe, args.lora_path)
         pipe.to(shard.device)
         pipe.set_progress_bar_config(disable=True)
+        efficient_sampling.install(pipe, sampling)
         if torch.cuda.is_available():
             torch.cuda.synchronize(shard.device)
         print(f"Rank {shard.rank}/{shard.world_size}: pipeline load+GPU transfer took "
@@ -1010,7 +1016,16 @@ def _main(resources) -> None:
     raw_recovery_counts = {"reused_predictions": 0, "new_predictions": 0,
                            "generated_batches": 0, "regenerated_cached_batch_members": 0}
 
+    last_batch_queries: list[tuple] = [()]
+
     def process_generation_batch(tasks: Sequence[PendingIsegGeneration]) -> None:
+        batch_queries = tuple(task.sample for task in tasks)
+        sampler = getattr(pipe.transformer, "_efficient_sampler", None) if pipe is not None else None
+        if sampler is not None and batch_queries != last_batch_queries[0]:
+            # The input-token cache is recorded once per query: a batch with other
+            # queries starts from an empty cache, also when it shows the same image.
+            sampler.reset_cache()
+        last_batch_queries[0] = batch_queries
         batch_started = time.monotonic()
         decode_seconds = panel_seconds = 0.0
         if not tasks:
@@ -1286,6 +1301,9 @@ def _main(resources) -> None:
         "consensus_mode": args.consensus_mode,
         "gate": args.gate, "preds": {k: v for k, v in preds_by_subset.items()},
     }
+    if pipe is not None and getattr(pipe.transformer, "_efficient_sampler", None) is not None:
+        # Per-shard forward counts and timings of common.efficient_sampling.
+        shard_payload["efficient_sampling_report"] = pipe.transformer._efficient_sampler.report()
     if args.resume_from_rgb:
         shard_payload["raw_recovery"] = raw_recovery_counts
     if save_repeats:

@@ -8,12 +8,13 @@ gamma 1 / theta_size 8e-4, gap fill, GrabCut; tuned on the 14k seed-0 subset).
 The image ids of that subset are listed in evaluation/assets/saco_gold_14k_seed0_subset.json.
 ``--full`` scores all 167,522 images with a bundled full-set gate (``--full-gate``). ``--repeats N`` generates N palette
 draws per query and votes their masks. ``--raw-rgb-root`` rescores saved raw outputs
-on CPU without loading the model.
+on CPU without loading the model. ``--guidance-steps`` and ``--input-token-cache``
+select the cheaper sampler of the efficiency study; the cache is recorded once per query.
 """
 import argparse, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.release_eval import add_common_arguments, add_node_arguments, append_if, evaluator_python, forward_extra, launch_sharded, locate_dataset, node_group, selected_datasets, prepare_outputs, finish_outputs
+from common.release_eval import add_common_arguments, add_node_arguments, add_sampler_arguments, sampler_options, append_if, evaluator_python, forward_extra, launch_sharded, locate_dataset, node_group, selected_datasets, prepare_outputs, finish_outputs
 DATASETS=("saco_gold",)
 ASSETS=Path(__file__).resolve().parents[1]/"evaluation"/"assets"
 PAPER_GATE=ASSETS/"saco_gold_gate_decisions_qwen3vl8b.json"
@@ -30,13 +31,15 @@ def main():
     p.add_argument("--native-resolution",action="store_true")
     p.add_argument("--repeats",type=int,default=1,metavar="N",help="Random palette draws per query, matched and majority-voted (default 1).")
     p.add_argument("--raw-rgb-root",type=Path,help="Earlier output dir with <subset>/pred_rgb_raw/*.png: decode, refine and score those saved outputs on CPU instead of generating. Use the source run's sample, gate and --repeats settings.")
+    add_sampler_arguments(p)
     args=p.parse_args(); args.output_dir.mkdir(parents=True,exist_ok=True); nodes=node_group(args)
+    sampler_command,sampler_tag=sampler_options(p,args)
     if args.limit is not None: raise SystemExit("Use --per-subset-limit for SA-Co/Gold.")
     gate_file=args.gate_file or ((FULL_GATES[args.full_gate] if args.full else PAPER_GATE) if args.gate=="file" else None)
     if args.repeats<1: raise SystemExit("--repeats must be positive")
     batch_size=args.batch_size or (8 if "4B" in str(args.model) else 4)
     for ds in selected_datasets(args.datasets,DATASETS):
-        data=locate_dataset(args.data_root,args.output_dir,"Instanceseg",ds,names=("SA-Co-Gold","sa_co_gold"),task_dirs=("instanceseg",),nodes=nodes); out=args.output_dir/(ds if args.repeats==1 else f"{ds}_x{args.repeats}"); out.mkdir(parents=True,exist_ok=True)
+        data=locate_dataset(args.data_root,args.output_dir,"Instanceseg",ds,names=("SA-Co-Gold","sa_co_gold"),task_dirs=("instanceseg",),nodes=nodes); out=args.output_dir/((ds if args.repeats==1 else f"{ds}_x{args.repeats}")+sampler_tag); out.mkdir(parents=True,exist_ok=True)
         cmd=evaluator_python("evaluation/instanceseg/inference_flux2_klein_instanceseg.py")+["--model",args.model,"--saco_root",str(data),"--out_dir",str(out),"--steps",str(args.steps),"--guidance_scale",str(args.guidance),"--generation_seed",str(args.seed),"--gate",args.gate,"--prompt_set",args.prompt_set,"--tau",str(args.tau),"--sample_seed",str(args.sample_seed),"--batch_size",str(batch_size),"--instance_score","1.0","--iou_type","segm","--run_eval"]
         for flag,value in (("--transformer_path",args.transformer_path),("--gate_file",gate_file)): append_if(cmd,flag,value)
         if not args.full: cmd += ["--limit",str(args.per_subset_limit)]
@@ -45,6 +48,7 @@ def main():
         if args.native_resolution: cmd.append("--native_resolution")
         if args.repeats>1: cmd += ["--randomize_palette","--randomdraw_repeats",str(args.repeats)]
         if args.raw_rgb_root: cmd += ["--postprocess_only","--raw_rgb_root",str(args.raw_rgb_root)]
+        cmd += sampler_command
         if args.dry_run: cmd.append("--dry_run")
         forward_extra(cmd,args.extra_arg); prepare_outputs(out,args,nodes,ds)
         launch_sharded(cmd,args.num_gpus,out,lambda n,r,s:["--num_shards",str(n),"--shard_index",str(r),"--local_rank","0"],nodes)

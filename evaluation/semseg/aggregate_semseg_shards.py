@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))  # repo root for common.*
 import inference_partial_flux2_klein_img2img as base  # noqa: E402
+from common import efficient_sampling  # noqa: E402
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -117,6 +118,7 @@ def main(args=None) -> None:
     num_images = 0
     shard_total_counts = set()
     merged_run_provenance = None
+    sampling_reports = []  # per-shard forward counts and timings of common.efficient_sampling
     minimal_artifact_shards = 0
     minimal_final_panel_shards = 0
     reused_repeat_predictions = 0
@@ -183,6 +185,10 @@ def main(args=None) -> None:
         }
         if args.prompt_style == "grouped":
             shard_run_provenance["grouped_cache_provenance"] = data.get("grouped_cache_provenance")
+        else:  # grouped shards carry it inside grouped_cache_provenance
+            shard_run_provenance["efficient_sampling"] = data.get("efficient_sampling")
+        if data.get("efficient_sampling_report") is not None:
+            sampling_reports.append(data["efficient_sampling_report"])
         if merged_run_provenance is None:
             merged_run_provenance = shard_run_provenance
         elif shard_run_provenance != merged_run_provenance:
@@ -481,11 +487,16 @@ def main(args=None) -> None:
         ),
         "aggregated_from_shards": True,
     }
+    if merged_run_provenance.get("efficient_sampling") is not None:
+        eval_config["efficient_sampling"] = merged_run_provenance["efficient_sampling"]
+    if sampling_reports:
+        eval_config["efficient_sampling_report"] = efficient_sampling.merge_reports(sampling_reports)
     if args.prompt_style == "grouped":
         eval_config["grouped_cache_provenance"] = merged_run_provenance["grouped_cache_provenance"]
         cache_provenance = eval_config["grouped_cache_provenance"] or {}
-        if cache_provenance.get("legend_pruning") is not None:
-            eval_config["legend_pruning"] = cache_provenance["legend_pruning"]
+        for field in ("legend_pruning", "efficient_sampling"):
+            if cache_provenance.get(field) is not None:
+                eval_config[field] = cache_provenance[field]
         eval_config.update(
             color_min_delta_e=cache_provenance.get("color_min_delta_e"),
             farthest_colors=cache_provenance.get("farthest_colors"),
